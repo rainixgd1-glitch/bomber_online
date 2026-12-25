@@ -1,0 +1,112 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [match, rooms, client, online]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-godot
+        with:
+          platform: test
+      - run: timeout 120 godot --headless --path . --script tests/test_${{ matrix.suite }}.gd
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-godot
+        with:
+          platform: web
+          templates: web_nothreads_*
+      - run: godot --headless --path . --export-release Web
+      - run: test -s build/web/index.pck
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: build/web
+
+  windows:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-godot
+        with:
+          platform: windows
+          templates: windows_*_x86_64*
+      - run: godot --headless --path . --export-release Windows
+      - run: test -s build/windows/bomber_online.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bomber_online-windows
+          path: build/windows
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-godot
+        with:
+          platform: android
+          templates: android_debug.apk
+      # Ключ в секрете нужен, чтобы новый APK ставился поверх старого.
+      # Без секрета создаётся временный ключ, и старую версию придётся удалять.
+      - name: Prepare signing key and SDK paths
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE }}
+        run: |
+          key="$RUNNER_TEMP/debug.keystore"
+          if [ -n "$KEYSTORE" ]; then
+            base64 -d <<< "$KEYSTORE" > "$key"
+          else
+            keytool -genkeypair -keystore "$key" -storepass android -keypass android \
+              -alias androiddebugkey -dname "CN=Android Debug" -keyalg RSA -validity 10000
+          fi
+          mkdir -p ~/.config/godot
+          cat > ~/.config/godot/editor_settings-4.8.tres <<END
+          [gd_resource type="EditorSettings" format=3]
+
+          [resource]
+          export/android/java_sdk_path = "$JAVA_HOME_17_X64"
+          export/android/android_sdk_path = "$ANDROID_HOME"
+          export/android/debug_keystore = "$key"
+          export/android/debug_keystore_user = "androiddebugkey"
+          export/android/debug_keystore_pass = "android"
+          END
+      - run: godot --headless --path . --export-debug Android
+      - run: test -s build/bomber_online.apk
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bomber_online-android
+          path: build/bomber_online.apk
+
+  deploy-web:
+    needs: [test, web]
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5
+        id: deploy

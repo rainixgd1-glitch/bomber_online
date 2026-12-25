@@ -1,0 +1,53 @@
+name: Setup Godot
+description: Ставит Godot и шаблоны экспорта только для нужной платформы
+inputs:
+  platform:
+    description: Имя для кэша
+    required: true
+  templates:
+    description: Маска файлов шаблонов внутри архива; пусто = без шаблонов
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@v6
+      id: cache
+      with:
+        path: |
+          ~/godot
+          ~/.local/share/godot/export_templates
+        key: godot-4.8-stable-${{ inputs.platform }}
+
+    - name: Download
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        MASK: ${{ inputs.templates }}
+      run: |
+        base=https://github.com/godotengine/godot/releases/download/4.8-stable
+        engine=Godot_v4.8-stable_linux.x86_64
+        templates=Godot_v4.8-stable_export_templates.tpz
+        target=~/.local/share/godot/export_templates/4.8.stable
+        files=("$engine.zip")
+        if [ -n "$MASK" ]; then files+=("$templates"); fi
+
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -O "$base/SHA512-SUMS.txt"
+        for file in "${files[@]}"; do
+          curl -fsSL --retry 3 -O "$base/$file"
+          grep -F "  $file" SHA512-SUMS.txt | sha512sum -c -
+        done
+        mkdir -p ~/godot "$target"
+        unzip -q "$engine.zip"
+        mv "$engine" ~/godot/godot
+        if [ -n "$MASK" ]; then
+          unzip -qj "$templates" "templates/$MASK" templates/version.txt -d "$target"
+        fi
+
+    - name: Import project
+      shell: bash
+      run: |
+        echo "$HOME/godot" >> "$GITHUB_PATH"
+        mkdir -p build/web build/windows
+        touch build/.gdignore
+        ~/godot/godot --headless --path . --import

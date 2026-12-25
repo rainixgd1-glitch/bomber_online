@@ -1,0 +1,5 @@
+{
+  "name": "bomber_online server",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
+  "postCreateCommand": "tools/install.sh"
+}
