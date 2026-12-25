@@ -14,8 +14,10 @@ var bombs: Dictionary[int, float] = {}   ## клетка -> сколько се�
 var items: Dictionary[int, int] = {}     ## клетка -> вид бонуса
 var flames: Dictionary[int, float] = {}  ## клетка -> сколько секунд ещё горит
 var protect: Dictionary[int, float] = {} ## игрок -> сколько ещё неуязвим
+var shields: Dictionary[int, float] = {} ## игрок -> сколько ещё работает щит
 var players: Dictionary[int, Vector2] = {}
 var mobs: Dictionary[int, Vector2] = {}
+var mob_kinds: Dictionary[int, int] = {}
 var spectating := false
 var camera := Vector2.ZERO               ## центр экрана в пикселях мира
 
@@ -31,6 +33,7 @@ func setup(snapshot: Dictionary, id: int) -> void:
 	bombs.assign(snapshot.bombs)
 	items.assign(snapshot.items)
 	protect.assign(snapshot.protect)
+	mob_kinds.assign(snapshot.mob_kinds)
 	spectating = not protect.has(my_id)
 	camera = Vector2(w, h) * TILE / 2.0
 
@@ -41,10 +44,18 @@ func apply(msg: Dictionary) -> void:
 			_buffer.push(msg)
 		"bomb":
 			bombs[msg.cell] = 0.0
+		"block":
+			grid[msg.cell] = Proto.SOFT
 		"explode":
 			_apply_explosion(msg)
-		"pickup":
+		"pickup", "effect":
 			items.erase(msg.cell)
+		"shield":
+			shields[msg.id] = msg.time
+		"eaten":
+			bombs.erase(msg.cell)
+		"mob":
+			mob_kinds[msg.id] = msg.kind
 		"died":
 			if msg.kind == "player" and msg.id == my_id:
 				spectating = true
@@ -74,6 +85,7 @@ func _process(delta: float) -> void:
 		bombs[c] += delta
 	_count_down(flames, delta)
 	_count_down(protect, delta)
+	_count_down(shields, delta)
 	_buffer.advance(delta)
 	players = _buffer.players()
 	mobs = _buffer.mobs()
@@ -118,7 +130,7 @@ func _draw() -> void:
 		for x in range(from.x, to.x):
 			_draw_cell(y * w + x, Vector2(x, y) * TILE)
 	for id in mobs:
-		_draw_mob(_to_px(mobs[id]))
+		_draw_mob(_to_px(mobs[id]), mob_kinds.get(id, Proto.MOB_BASIC))
 	for id in players:
 		_draw_player(_to_px(players[id]), id)
 
@@ -164,6 +176,14 @@ func _draw_item(center: Vector2, kind: int) -> void:
 		Proto.ITEM_SPEED:
 			draw_colored_polygon(PackedVector2Array([center + Vector2(-11, -13),
 				center + Vector2(14, 0), center + Vector2(-11, 13)]), Color("1e88e5"))
+		Proto.ITEM_BLOCK:
+			draw_rect(Rect2(center - Vector2(13, 13), Vector2(26, 26)), Color("a9623a"))
+			draw_line(center - Vector2(13, 0), center + Vector2(13, 0), Color("6f3c20"), 3.0)
+		Proto.ITEM_SHIELD:
+			draw_shield_icon(self, center, 15)
+		Proto.ITEM_MYSTERY:
+			draw_string(ThemeDB.fallback_font, center + Vector2(-20, 13), "?",
+				HORIZONTAL_ALIGNMENT_CENTER, 40, 38, Color("6a1b9a"))
 
 
 func _draw_bomb(center: Vector2, age: float) -> void:
@@ -174,12 +194,63 @@ func _draw_bomb(center: Vector2, age: float) -> void:
 	draw_circle(fuse_end, 5, Color("ff7043"))
 
 
-func _draw_mob(center: Vector2) -> void:
-	draw_circle(center, 24, Color("d32f2f"))
-	for side: float in [-1.0, 1.0]:
-		draw_circle(center + Vector2(9 * side, -5), 7, Color.WHITE)
-		draw_circle(center + Vector2(9 * side, -4), 3, Color.BLACK)
+func _draw_mob(center: Vector2, kind: int) -> void:
+	match kind:
+		Proto.MOB_BASIC:
+			draw_circle(center, 24, Color("d32f2f"))
+			_draw_mob_face(center, Color.WHITE)
+		Proto.MOB_FAST: # маленький, с хвостами скорости
+			for y: float in [-10.0, 0.0, 10.0]:
+				draw_line(center + Vector2(-30, y), center + Vector2(-14, y), Color("ffe082"), 3.0)
+			draw_circle(center, 19, Color("fb8c00"))
+			_draw_mob_face(center, Color.WHITE)
+		Proto.MOB_HUNTER: # рога и жёлтые глаза
+			for side: float in [-1.0, 1.0]:
+				draw_colored_polygon(PackedVector2Array([center + Vector2(8 * side, -20),
+					center + Vector2(22 * side, -10), center + Vector2(22 * side, -32)]), Color("4a148c"))
+			draw_circle(center, 24, Color("7b1fa2"))
+			_draw_mob_face(center, Color("ffeb3b"))
+		Proto.MOB_GHOST: # полупрозрачный, виден поверх стен
+			var body := Color("e1f5fe", 0.75)
+			draw_circle(center + Vector2(0, -4), 22, body)
+			draw_rect(Rect2(center + Vector2(-22, -4), Vector2(44, 26)), body)
+			_draw_mob_face(center, Color("90caf9"))
+		Proto.MOB_BOMBER: # чёрный с горящим фитилём
+			draw_line(center + Vector2(0, -20), center + Vector2(8, -32), Color("d7ccc8"), 4.0)
+			draw_circle(center + Vector2(8, -32), 4.0 + 2.0 * sin(_time * 12.0), Color("ff7043"))
+			draw_circle(center, 24, Color("37474f"))
+			_draw_mob_face(center, Color("ff8a65"))
+		Proto.MOB_SLIME:
+			_draw_slime(center, 1.0)
+		Proto.MOB_SLIME_SMALL:
+			_draw_slime(center, 0.6)
+		Proto.MOB_EATER: # большая зубастая пасть
+			draw_circle(center, 25, Color("00897b"))
+			draw_rect(Rect2(center + Vector2(-16, 4), Vector2(32, 12)), Color.BLACK)
+			for x: float in [-16.0, -5.0, 6.0]:
+				draw_colored_polygon(PackedVector2Array([center + Vector2(x, 4),
+					center + Vector2(x + 10, 4), center + Vector2(x + 5, 12)]), Color.WHITE)
+			_draw_eyes(center + Vector2(0, -4), Color.WHITE)
+
+
+func _draw_slime(center: Vector2, size: float) -> void:
+	var squash := 1.0 + 0.08 * sin(_time * 6.0)
+	draw_set_transform(center, 0.0, Vector2(squash, 2.0 - squash) * size)
+	draw_circle(Vector2(0, -2), 22, Color("9ccc65"))
+	draw_rect(Rect2(-24, 4, 48, 18), Color("9ccc65"))
+	_draw_mob_face(Vector2.ZERO, Color.WHITE)
+	draw_set_transform(Vector2.ZERO)
+
+
+func _draw_mob_face(center: Vector2, eyes: Color) -> void:
+	_draw_eyes(center, eyes)
 	draw_line(center + Vector2(-9, 11), center + Vector2(9, 11), Color.BLACK, 3.0)
+
+
+func _draw_eyes(center: Vector2, eyes: Color) -> void:
+	for side: float in [-1.0, 1.0]:
+		draw_circle(center + Vector2(9 * side, -5), 7, eyes)
+		draw_circle(center + Vector2(9 * side, -4), 3, Color.BLACK)
 
 
 func _draw_player(center: Vector2, id: int) -> void:
@@ -188,12 +259,21 @@ func _draw_player(center: Vector2, id: int) -> void:
 	var title: String = names.get(id, "")
 	draw_string_outline(font, at, title, HORIZONTAL_ALIGNMENT_CENTER, 200, 18, 6, Color.BLACK)
 	draw_string(font, at, title, HORIZONTAL_ALIGNMENT_CENTER, 200, 18)
-	if protect.has(id) and fmod(_time, 0.24) < 0.1:
+	if shields.has(id):
+		draw_circle(center, 33, Color("4dd0e1", 0.35))
+		draw_arc(center, 33, 0, TAU, 32, Color("b2ebf2"), 3.0)
+	elif protect.has(id) and fmod(_time, 0.24) < 0.1:
 		return # мигает, пока неуязвим
 	draw_circle(center, 25, Color.WHITE if id == my_id else Color.BLACK)
 	draw_circle(center, 21, player_color(id))
 	for side: float in [-1.0, 1.0]:
 		draw_circle(center + Vector2(7 * side, -3), 4, Color("1b1f23"))
+
+
+## Значок щита, общий для бонуса на карте и кнопки.
+static func draw_shield_icon(canvas: CanvasItem, center: Vector2, r: float) -> void:
+	canvas.draw_colored_polygon(PackedVector2Array([center + Vector2(-r, -r), center + Vector2(r, -r),
+		center + Vector2(r, r * 0.2), center + Vector2(0, r * 1.1), center + Vector2(-r, r * 0.2)]), Color("00acc1"))
 
 
 ## Золотое сечение разносит соседние id по цветовому кругу.

@@ -2,7 +2,8 @@ extends Node
 ## Корень клиента: держит связь с сервером и переключает экраны.
 
 const ERRORS := {
-	Proto.ERR_VERSION: "Версия игры не совпадает с сервером, обновите игру",
+	Proto.ERR_VERSION: "Игра устарела, скачайте новую версию",
+	Proto.ERR_SERVER_OLD: "Сервер ещё не обновлён, перезапустите его на новом коде",
 	Proto.ERR_NO_ROOM: "Комнаты с таким кодом нет",
 	Proto.ERR_ROOM_FULL: "В комнате нет мест",
 	Proto.ERR_SERVER_FULL: "На сервере слишком много комнат",
@@ -153,6 +154,8 @@ func _on_message(msg: Dictionary) -> void:
 			_toast.text = ""
 			_after_hello.call()
 		"error":
+			if msg.code in [Proto.ERR_VERSION, Proto.ERR_SERVER_OLD]:
+				_open_menu() # сервер нас не пустит
 			_show_toast(ERRORS.get(msg.code, "Ошибка: %s" % msg.code))
 		"rooms":
 			if _screen is JoinScreen:

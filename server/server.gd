@@ -5,6 +5,7 @@ extends Node
 const DEFAULT_PORT := 8080
 const MAX_PEERS := 200
 const HEARTBEAT := 45.0             ## сек; держит туннель открытым и находит пропавших
+const HELLO_TIMEOUT := 8.0          ## сек; не прошёл проверку версии за это время = отключаем
 const MAX_PACKET := 1024            ## сообщения клиентов маленькие, большие отбрасываем
 const PACKETS_PER_FRAME := 20
 const OUT_BUFFER := 1 << 20
@@ -12,6 +13,7 @@ const SLOW_PEER_BUFFER := 128 * 1024 ## больше в очереди = кли�
 
 var _tcp := TCPServer.new()
 var _peers: Dictionary[int, WebSocketPeer] = {}
+var _newcomers: Dictionary[int, float] = {} ## ещё не принятые -> сколько секунд ждём
 var _next_id := 1
 var _manager := RoomManager.new()
 
@@ -36,7 +38,18 @@ func _process(delta: float) -> void:
 		_accept(_tcp.take_connection())
 	for id: int in _peers.keys():
 		_poll(id)
+	_drop_strangers(delta)
 	_manager.advance(delta)
+
+
+func _drop_strangers(delta: float) -> void:
+	for id: int in _newcomers.keys():
+		_newcomers[id] += delta
+		if _manager.is_accepted(id) or not _peers.has(id):
+			_newcomers.erase(id)
+		elif _newcomers[id] > HELLO_TIMEOUT:
+			_newcomers.erase(id)
+			_peers[id].close()
 
 
 func _accept(tcp: StreamPeerTCP) -> void:
@@ -48,6 +61,7 @@ func _accept(tcp: StreamPeerTCP) -> void:
 	ws.outbound_buffer_size = OUT_BUFFER
 	if ws.accept_stream(tcp) == OK:
 		_peers[_next_id] = ws
+		_newcomers[_next_id] = 0.0
 		_next_id += 1
 
 

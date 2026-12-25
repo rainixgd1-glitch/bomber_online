@@ -21,6 +21,7 @@ func run() -> void:
 	var pid := OS.create_process(OS.get_executable_path(), ["--headless", "--path",
 		ProjectSettings.globalize_path("res://"), "res://server/server.tscn", "--", "--port=%d" % PORT])
 	await wait(2.5)
+	await _test_old_client()
 	await _play()
 	OS.kill(pid)
 
@@ -32,6 +33,15 @@ func _connect(player_name: String) -> Client:
 	c.net.send({"t": "hello", "version": Proto.VERSION, "name": player_name})
 	check(await wait_for(c.has.bind("hello")), "%s подключился" % player_name)
 	return c
+
+
+func _test_old_client() -> void:
+	var c := Client.new()
+	root.add_child(c.net)
+	await wait_for(func() -> bool: return c.net._is_open)
+	c.net.send({"t": "hello", "version": 1, "name": "Старый"})
+	check(await wait_for(c.has.bind("error")) and c.last.error.code == Proto.ERR_VERSION, "старому клиенту отказано")
+	check(await wait_for(func() -> bool: return c.lost, 12), "сервер его отключил")
 
 
 func _play() -> void:

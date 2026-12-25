@@ -7,9 +7,23 @@ signal event(msg: Dictionary) ## событие, которое должны у�
 
 const SOFT_CHANCE := 0.45
 const ITEM_CHANCE := 0.3
-const CELLS_PER_MOB := 60
-const MAX_MOBS := 300
-const MOB_SPEED := 1.5
+const CHUNK := 6               ## сторона участка карты, в котором решаем, быть ли мобу
+const MAX_MOBS := 1000         ## защита сервера: лишних убираем случайно, поровну из всех видов
+const PLAYER_SPAWN_DIST := 8.0 ## желаемое расстояние между игроками в начале
+const MOB_SAFE_DIST := 4.0     ## ближе к игроку мобы в начале не появляются
+const MOB_SPEEDS: Dictionary[int, float] = {
+	Proto.MOB_BASIC: 1.5,
+	Proto.MOB_FAST: 3.0,
+	Proto.MOB_HUNTER: 1.5,
+	Proto.MOB_GHOST: 0.6,
+	Proto.MOB_BOMBER: 1.5,
+	Proto.MOB_SLIME: 1.2,
+	Proto.MOB_EATER: 1.5,
+	Proto.MOB_SLIME_SMALL: 2.0,
+}
+const HUNT_STEPS := 8          ## длина пути, на которой охотник чует игрока
+const EATER_STEPS := 5         ## то же для пожирателя и бомб
+const BOMBER_BLAST := 2
 const MOB_HIT_DIST := 0.6
 const FUSE := 2.5
 const FLAME_TIME := 0.45
@@ -17,32 +31,50 @@ const PROTECT_TIME := 3.0
 const MAX_BOMBS := 8
 const MAX_RANGE := 8
 const MAX_SPEED := 7.0
+const MAX_BLOCKS := 9
+const SHIELD_TIME := 3.0
+const SLOW_FACTOR := 0.5
+const DEBUFF_CHANCE := 0.5 ## шанс, что в неизвестном предмете дебаф
+const DEBUFF_TIMES: Dictionary[int, float] = {
+	Proto.FX_AUTO_BOMB: 3.0,
+	Proto.FX_SLOW: 6.0,
+	Proto.FX_NO_BOMB: 10.0,
+}
+const ITEM_WEIGHTS: Array[float] = [1.0, 1.0, 1.0, 1.0, 0.6, 1.4] ## порядок как в Proto
+const BUCKET := 8.0 ## сторона ячейки, по которым разложены мобы для быстрого поиска
 
 
 class Player:
 	var id: int
 	var pos: Vector2
 	var dir := Vector2i.ZERO
+	var facing := Vector2i.DOWN ## последнее направление, туда ставится блок
 	var alive := true
 	var protect := PROTECT_TIME
 	var bombs := 1
 	var blast := 2
 	var speed := 4.0
+	var blocks := 0
+	var has_shield := false
+	var effects: Dictionary[int, float] = {} ## дебаф -> осталось секунд
 	var active_bombs := 0
 	var kills := 0
 
 
 class Mob:
 	var id: int
+	var kind := Proto.MOB_BASIC
 	var pos: Vector2
 	var dir := Vector2i.ZERO
 	var target: Vector2i
+	var fireproof := 0.0 ## сколько ещё не горит
 
 
 class Bomb:
 	var owner: int
 	var blast: int
 	var fuse := FUSE
+	var from_player := true ## занимает место в лимите бомб владельца
 
 
 var w: int
@@ -52,21 +84,25 @@ var players: Dictionary[int, Player] = {}
 var mobs: Dictionary[int, Mob] = {}
 var bombs: Dictionary[Vector2i, Bomb] = {}
 var items: Dictionary[Vector2i, int] = {}
+var placed_blocks: Dictionary[Vector2i, bool] = {} ## блоки игроков, бонусов не дают
 var flames: Dictionary[Vector2i, Array] = {} ## клетка -> [осталось секунд, владелец]
 var rng := RandomNumberGenerator.new()
 var _tick := 0
+var _next_mob_id := 1
+var _buckets: Dictionary[Vector2i, Array] = {} ## мобы по ячейкам, обновляется каждый тик
 
 
-func _init(width: int, height: int, player_ids: Array, rng_seed := -1) -> void:
+func _init(width: int, height: int, player_ids: Array, mob_levels: Array, rng_seed := -1) -> void:
 	w = Proto.fix_size(width)
 	h = Proto.fix_size(height)
 	if rng_seed >= 0:
 		rng.seed = rng_seed
 	else:
 		rng.randomize()
-	_generate()
+	_generate_walls()
 	for id: int in player_ids:
 		_spawn_player(id)
+	_spawn_mobs(mob_levels)
 
 
 # --- Команды игроков ---
@@ -74,10 +110,12 @@ func _init(width: int, height: int, player_ids: Array, rng_seed := -1) -> void:
 func set_input(id: int, dir: Vector2i) -> void:
 	if is_alive(id) and (dir == Vector2i.ZERO or dir in Proto.DIRS):
 		players[id].dir = dir
+		if dir != Vector2i.ZERO:
+			players[id].facing = dir
 
 
 func place_bomb(id: int) -> void:
-	if not is_alive(id):
+	if not is_alive(id) or players[id].effects.has(Proto.FX_NO_BOMB):
 		return
 	var p := players[id]
 	var c := cell_of(p.pos)
@@ -89,6 +127,43 @@ func place_bomb(id: int) -> void:
 	bombs[c] = b
 	p.active_bombs += 1
 	event.emit({"t": "bomb", "cell": index(c), "owner": id, "fuse": b.fuse})
+
+
+func use_shield(id: int) -> void:
+	if not is_alive(id) or not players[id].has_shield:
+		return
+	players[id].has_shield = false
+	players[id].protect = maxf(players[id].protect, SHIELD_TIME)
+	event.emit({"t": "shield", "id": id, "time": SHIELD_TIME})
+
+
+## Ставит разрушаемый блок в соседнюю клетку, куда смотрит игрок.
+func place_block(id: int) -> void:
+	if not is_alive(id) or players[id].blocks == 0:
+		return
+	var p := players[id]
+	var own := cell_of(p.pos)
+	var c := own + p.facing
+	if not _can_put_block(c, id):
+		return
+	if (p.pos - Vector2(own)).dot(p.facing) > 0.0:
+		p.pos = own # уже шагнул к этой клетке, возвращаем, чтобы не застрял в блоке
+	p.blocks -= 1
+	grid[index(c)] = Proto.SOFT
+	placed_blocks[c] = true
+	event.emit({"t": "block", "cell": index(c), "id": id, "blocks": p.blocks})
+
+
+func _can_put_block(c: Vector2i, owner_id: int) -> bool:
+	if tile(c) != Proto.EMPTY or bombs.has(c) or items.has(c) or flames.has(c):
+		return false
+	for p: Player in players.values():
+		if p.alive and p.id != owner_id and p.pos.distance_to(c) < 1.0:
+			return false
+	for m: Mob in mobs.values():
+		if m.kind != Proto.MOB_GHOST and m.pos.distance_to(c) < 1.0:
+			return false
+	return true
 
 
 ## Игрок отключился. Его бомбы остаются на карте.
@@ -117,7 +192,10 @@ func snapshot() -> Dictionary:
 	var item_kinds := {}
 	for c in items:
 		item_kinds[index(c)] = items[c]
-	return {"t": "match", "w": w, "h": h, "grid": grid,
+	var mob_kinds := {}
+	for m: Mob in mobs.values():
+		mob_kinds[m.id] = m.kind
+	return {"t": "match", "mob_kinds": mob_kinds, "w": w, "h": h, "grid": grid,
 		"protect": protect, "bombs": bomb_ages, "items": item_kinds}
 
 
@@ -125,7 +203,7 @@ func snapshot() -> Dictionary:
 func state_near(center: Vector2) -> Dictionary:
 	return {"t": "state", "tick": _tick, "mobs_left": mobs.size(),
 		"players": _pack(players.values().filter(func(p: Player) -> bool: return p.alive), center),
-		"mobs": _pack(mobs.values(), center)}
+		"mobs": _pack(_mobs_near(center, Proto.VIEW_RADIUS), center)}
 
 
 # --- Шаг симуляции ---
@@ -134,15 +212,28 @@ func tick(dt: float) -> void:
 	_tick += 1
 	for p: Player in players.values():
 		if p.alive:
-			p.protect = maxf(p.protect - dt, 0.0)
-			if p.dir != Vector2i.ZERO:
-				p.pos = _step(p.pos, p.dir, p.speed * dt)
-			_try_pickup(p)
+			_update_player(p, dt)
 	for m: Mob in mobs.values():
-		_move_mob(m, MOB_SPEED * dt)
+		m.fireproof = maxf(m.fireproof - dt, 0.0)
+		_move_mob(m, MOB_SPEEDS[m.kind] * dt)
+	_fill_buckets()
 	_update_flames(dt)
 	_update_bombs(dt)
 	_check_deaths()
+
+
+func _update_player(p: Player, dt: float) -> void:
+	p.protect = maxf(p.protect - dt, 0.0)
+	for fx: int in p.effects.keys():
+		p.effects[fx] -= dt
+		if p.effects[fx] <= 0.0:
+			p.effects.erase(fx)
+	if p.dir != Vector2i.ZERO:
+		var speed := p.speed * (SLOW_FACTOR if p.effects.has(Proto.FX_SLOW) else 1.0)
+		p.pos = _step(p.pos, p.dir, speed * dt)
+	_try_pickup(p)
+	if p.effects.has(Proto.FX_AUTO_BOMB):
+		place_bomb(p.id)
 
 
 # --- Карта ---
@@ -161,9 +252,8 @@ static func cell_of(pos: Vector2) -> Vector2i:
 	return Vector2i(roundi(pos.x), roundi(pos.y))
 
 
-func _generate() -> void:
+func _generate_walls() -> void:
 	grid.resize(w * h)
-	var free: Array[Vector2i] = []
 	for y in h:
 		for x in w:
 			var v := Proto.EMPTY
@@ -171,19 +261,48 @@ func _generate() -> void:
 				v = Proto.HARD
 			elif rng.randf() < SOFT_CHANCE:
 				v = Proto.SOFT
-			else:
-				free.append(Vector2i(x, y))
 			grid[y * w + x] = v
-	var count := mini(clampi(w * h / CELLS_PER_MOB, 2, MAX_MOBS), free.size())
-	for i in count:
-		var k := rng.randi_range(i, free.size() - 1)
-		var c := free[k]
-		free[k] = free[i]
-		var m := Mob.new()
-		m.id = i + 1
-		m.pos = c
-		m.target = c
+
+
+## Для каждого участка карты и каждого вида мобов уровень / 10 - это вероятность,
+## что здесь появится один такой моб. Поэтому число мобов само растёт с картой.
+func _spawn_mobs(levels: Array) -> void:
+	var found: Array[Mob] = []
+	for top in range(1, h - 1, CHUNK):
+		for left in range(1, w - 1, CHUNK):
+			var free := _free_cells(Rect2i(left, top, CHUNK, CHUNK))
+			for kind in Proto.MOB_KINDS:
+				if free.is_empty() or rng.randf() * Proto.MOB_LEVEL_MAX >= levels[kind]:
+					continue
+				var k := rng.randi_range(0, free.size() - 1)
+				var c: Vector2i = free.pop_at(k)
+				if _distance_to_players(c) >= MOB_SAFE_DIST:
+					found.append(_new_mob(kind, c))
+	while found.size() > MAX_MOBS:
+		var k := rng.randi_range(0, found.size() - 1)
+		found[k] = found[-1]
+		found.pop_back()
+	for m in found:
 		mobs[m.id] = m
+
+
+func _free_cells(area: Rect2i) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	for y in range(area.position.y, area.end.y):
+		for x in range(area.position.x, area.end.x):
+			if tile(Vector2i(x, y)) == Proto.EMPTY:
+				result.append(Vector2i(x, y))
+	return result
+
+
+func _new_mob(kind: int, c: Vector2i) -> Mob:
+	var m := Mob.new()
+	m.id = _next_mob_id
+	_next_mob_id += 1
+	m.kind = kind
+	m.pos = c
+	m.target = c
+	return m
 
 
 func _spawn_player(id: int) -> void:
@@ -200,26 +319,26 @@ func _spawn_player(id: int) -> void:
 	players[id] = p
 
 
-## Случайный перекрёсток подальше от мобов, игроков и бомб.
+## Случайный перекрёсток подальше от других игроков.
 func _find_spawn() -> Vector2i:
 	var best := Vector2i.ONE
 	var best_dist := -1.0
 	for attempt in 40:
 		var c := Vector2i(rng.randi_range(0, (w - 3) / 2), rng.randi_range(0, (h - 3) / 2)) * 2 + Vector2i.ONE
-		var dist := INF
-		for m: Mob in mobs.values():
-			dist = minf(dist, m.pos.distance_to(c))
-		for p: Player in players.values():
-			if p.alive:
-				dist = minf(dist, p.pos.distance_to(c))
-		for b in bombs:
-			dist = minf(dist, Vector2(b).distance_to(c))
-		if dist >= 6.0:
-			return c
+		var dist := _distance_to_players(c)
 		if dist > best_dist:
 			best_dist = dist
 			best = c
+		if dist >= PLAYER_SPAWN_DIST:
+			break
 	return best
+
+
+func _distance_to_players(c: Vector2i) -> float:
+	var dist := INF
+	for p: Player in players.values():
+		dist = minf(dist, p.pos.distance_to(c))
+	return dist
 
 
 # --- Движение ---
@@ -264,14 +383,22 @@ func _step(pos: Vector2, dir: Vector2i, dist: float) -> Vector2:
 
 func _move_mob(m: Mob, dist: float) -> void:
 	var own := cell_of(m.pos)
-	if not _walkable(m.target, own):
+	if not _mob_can_enter(m, m.target, own):
 		m.target = own # путь перекрыли бомбой
 	m.pos = m.pos.move_toward(m.target, dist)
 	if m.pos != Vector2(m.target):
 		return
+	if m.kind == Proto.MOB_EATER and bombs.has(m.target):
+		_remove_bomb(m.target)
+		event.emit({"t": "eaten", "cell": index(m.target)})
+	var chase := _chase_dir(m)
+	if chase != Vector2i.ZERO:
+		m.dir = chase
+		m.target += chase
+		return
 	var options: Array[Vector2i] = []
 	for d in Proto.DIRS:
-		if _walkable(m.target + d, m.target):
+		if _mob_can_enter(m, m.target + d, m.target):
 			options.append(d)
 	if options.is_empty():
 		return
@@ -282,7 +409,86 @@ func _move_mob(m: Mob, dist: float) -> void:
 	m.target += m.dir
 
 
+func _mob_can_enter(m: Mob, c: Vector2i, own: Vector2i) -> bool:
+	match m.kind:
+		Proto.MOB_GHOST:
+			return c.x > 0 and c.y > 0 and c.x < w - 1 and c.y < h - 1
+		Proto.MOB_EATER:
+			return tile(c) == Proto.EMPTY
+	return _walkable(c, own)
+
+
+func _fill_buckets() -> void:
+	_buckets.clear()
+	for m: Mob in mobs.values():
+		var key := Vector2i(m.pos / BUCKET)
+		if _buckets.has(key):
+			_buckets[key].append(m)
+		else:
+			_buckets[key] = [m]
+
+
+## Живые мобы из ячеек вокруг точки. Может вернуть и чуть более далёких.
+func _mobs_near(center: Vector2, radius: float) -> Array[Mob]:
+	var result: Array[Mob] = []
+	var from := Vector2i(((center - Vector2(radius, radius)) / BUCKET).floor())
+	var to := Vector2i(((center + Vector2(radius, radius)) / BUCKET).floor())
+	for y in range(from.y, to.y + 1):
+		for x in range(from.x, to.x + 1):
+			for m: Mob in _buckets.get(Vector2i(x, y), []):
+				if mobs.has(m.id):
+					result.append(m)
+	return result
+
+
+## Куда идти охотнику за игроком и пожирателю за бомбой. ZERO = просто бродить.
+func _chase_dir(m: Mob) -> Vector2i:
+	var goals := {}
+	match m.kind:
+		Proto.MOB_HUNTER:
+			for p: Player in players.values():
+				if p.alive and p.protect == 0.0:
+					goals[cell_of(p.pos)] = true
+			return _first_step(m, goals, HUNT_STEPS)
+		Proto.MOB_EATER:
+			goals.assign(bombs)
+			return _first_step(m, goals, EATER_STEPS)
+	return Vector2i.ZERO
+
+
+## Первый шаг кратчайшего пути моба к ближайшей цели или ZERO, если дойти нельзя.
+## Обычный поиск в ширину, но не дальше max_steps клеток.
+func _first_step(m: Mob, goals: Dictionary, max_steps: int) -> Vector2i:
+	var from := m.target
+	var is_close := func(c: Vector2i) -> bool:
+		return absi(c.x - from.x) + absi(c.y - from.y) <= max_steps
+	if not goals.keys().any(is_close):
+		return Vector2i.ZERO
+	var step_to := {from: Vector2i.ZERO} ## клетка -> с какого шага начался путь к ней
+	var wave: Array[Vector2i] = [from]
+	for i in max_steps:
+		var next_wave: Array[Vector2i] = []
+		for c in wave:
+			for d in Proto.DIRS:
+				var n := c + d
+				if step_to.has(n) or not _mob_can_enter(m, n, from):
+					continue
+				step_to[n] = d if c == from else step_to[c]
+				if goals.has(n):
+					return step_to[n]
+				next_wave.append(n)
+		wave = next_wave
+	return Vector2i.ZERO
+
+
 # --- Бомбы и бонусы ---
+
+func _remove_bomb(c: Vector2i) -> void:
+	var bomb := bombs[c]
+	bombs.erase(c)
+	if bomb.from_player and players.has(bomb.owner):
+		players[bomb.owner].active_bombs -= 1
+
 
 func _update_flames(dt: float) -> void:
 	for c: Vector2i in flames.keys():
@@ -328,10 +534,7 @@ func _update_bombs(dt: float) -> void:
 					queue.append(n)
 
 	for c: Vector2i in exploded:
-		var owner: Player = players.get(bombs[c].owner)
-		if owner != null:
-			owner.active_bombs -= 1
-		bombs.erase(c)
+		_remove_bomb(c)
 	for c: Vector2i in fire:
 		flames[c] = [FLAME_TIME, fire[c]]
 	for c: Vector2i in burned:
@@ -339,8 +542,8 @@ func _update_bombs(dt: float) -> void:
 	var dropped := {}
 	for c: Vector2i in walls:
 		grid[index(c)] = Proto.EMPTY
-		if rng.randf() < ITEM_CHANCE:
-			items[c] = rng.randi_range(0, 2)
+		if not placed_blocks.erase(c) and rng.randf() < ITEM_CHANCE:
+			items[c] = rng.rand_weighted(ITEM_WEIGHTS)
 			dropped[index(c)] = items[c]
 	event.emit({"t": "explode", "bombs": _indices(exploded), "flames": _indices(fire),
 		"walls": _indices(walls), "burned": _indices(burned), "items": dropped, "time": FLAME_TIME})
@@ -351,22 +554,60 @@ func _try_pickup(p: Player) -> void:
 	if not items.has(c):
 		return
 	var kind := items[c]
+	if kind == Proto.ITEM_SHIELD and p.has_shield:
+		return # второй щит взять нельзя, пусть лежит
 	items.erase(c)
+	var mystery := kind == Proto.ITEM_MYSTERY
+	if mystery:
+		if rng.randf() < DEBUFF_CHANCE:
+			_add_debuff(p, c)
+			return
+		kind = rng.randi_range(Proto.ITEM_BOMB, Proto.ITEM_BLOCK if p.has_shield else Proto.ITEM_SHIELD)
 	match kind:
 		Proto.ITEM_BOMB: p.bombs = mini(p.bombs + 1, MAX_BOMBS)
 		Proto.ITEM_RANGE: p.blast = mini(p.blast + 1, MAX_RANGE)
 		Proto.ITEM_SPEED: p.speed = minf(p.speed + 0.5, MAX_SPEED)
-	event.emit({"t": "pickup", "id": p.id, "cell": index(c), "kind": kind,
-		"bombs": p.bombs, "range": p.blast, "speed": p.speed})
+		Proto.ITEM_BLOCK: p.blocks = mini(p.blocks + 1, MAX_BLOCKS)
+		Proto.ITEM_SHIELD: p.has_shield = true
+	event.emit({"t": "pickup", "id": p.id, "cell": index(c), "kind": kind, "mystery": mystery,
+		"bombs": p.bombs, "range": p.blast, "speed": p.speed, "blocks": p.blocks, "shield": p.has_shield})
+
+
+func _add_debuff(p: Player, c: Vector2i) -> void:
+	var fx: int = DEBUFF_TIMES.keys()[rng.randi_range(0, DEBUFF_TIMES.size() - 1)]
+	p.effects[fx] = DEBUFF_TIMES[fx]
+	event.emit({"t": "effect", "id": p.id, "cell": index(c), "kind": fx, "time": DEBUFF_TIMES[fx]})
+
+
+# --- Смерть ---
+
+func _kill_mob(m: Mob, by: int) -> void:
+	mobs.erase(m.id)
+	_add_kill(by)
+	event.emit({"t": "died", "kind": "mob", "id": m.id, "by": by})
+	var c := cell_of(m.pos)
+	match m.kind:
+		Proto.MOB_BOMBER:
+			if not bombs.has(c):
+				var b := Bomb.new() # взорвётся в следующем тике
+				b.owner = by
+				b.blast = BOMBER_BLAST
+				b.fuse = 0.0
+				b.from_player = false
+				bombs[c] = b
+		Proto.MOB_SLIME:
+			for i in 2:
+				var small := _new_mob(Proto.MOB_SLIME_SMALL, c)
+				small.fireproof = FLAME_TIME + 0.2 # иначе сгорит в том же огне
+				mobs[small.id] = small
+				event.emit({"t": "mob", "id": small.id, "kind": small.kind})
 
 
 func _check_deaths() -> void:
 	for m: Mob in mobs.values():
 		var c := cell_of(m.pos)
-		if flames.has(c):
-			mobs.erase(m.id)
-			_add_kill(flames[c][1])
-			event.emit({"t": "died", "kind": "mob", "id": m.id, "by": flames[c][1]})
+		if flames.has(c) and m.fireproof == 0.0:
+			_kill_mob(m, flames[c][1])
 	for p: Player in players.values():
 		if not p.alive or p.protect > 0.0:
 			continue
@@ -375,7 +616,7 @@ func _check_deaths() -> void:
 		if flames.has(c):
 			by = flames[c][1]
 		else:
-			for m: Mob in mobs.values():
+			for m in _mobs_near(p.pos, MOB_HIT_DIST):
 				if m.pos.distance_to(p.pos) < MOB_HIT_DIST:
 					by = 0
 					break

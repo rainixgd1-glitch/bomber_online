@@ -51,6 +51,11 @@ func _test_lobby() -> void:
 	await process_frame
 	await process_frame
 	_check_fits("лобби")
+	_main._screen._show_mobs(true)
+	await process_frame
+	await process_frame
+	_check_fits("мобы")
+	_main._screen._show_mobs(false)
 	_main._send({"t": "settings", "settings": {"w": 100, "h": 200}})
 	check(_main._room.settings.w == 101 and _main._room.settings.h == 201, "размер изменён")
 
@@ -81,6 +86,44 @@ func _test_game() -> void:
 	await wait(0.3)
 	check(world.players[1].distance_to(p.pos) < 0.05, "клиент догнал сервер")
 	check(world.bombs.size() == 1, "кнопка ставит бомбу")
+	p.blocks = 1
+	game.controls.blocks = 1
+	p.pos = cell
+	p.facing = dir
+	server.bombs.clear()
+	server.mobs.clear()
+	server.items.clear()
+	_touch(1, game.controls._block_center(), true)
+	_touch(1, game.controls._block_center(), false)
+	await process_frame
+	check(world.grid[server.index(cell + dir)] == Proto.SOFT and game.controls.blocks == 0, "кнопка ставит блок")
+	var c := game.controls
+	check(c._shield_center().distance_to(c._block_center()) > 2 * c.SMALL_RADIUS
+		and c._shield_center().distance_to(c._bomb_center()) > c.SMALL_RADIUS + c.BOMB_RADIUS
+		and c._block_center().distance_to(c._bomb_center()) > c.SMALL_RADIUS + c.BOMB_RADIUS, "кнопки не накладываются")
+	p.has_shield = true
+	c.has_shield = true
+	_touch(1, c._shield_center(), true)
+	_touch(1, c._shield_center(), false)
+	await process_frame
+	check(world.shields.has(1) and not c.has_shield, "кнопка включает щит")
+	for kind in 8: # отрисовка всех видов мобов и предметов без ошибок
+		var mob := server._new_mob(kind, cell)
+		server.mobs[mob.id] = mob
+		world.mob_kinds[mob.id] = kind
+	for kind in 6:
+		world.items[server.index(cell) + kind] = kind
+	server.event.emit({"t": "effect", "id": 1, "cell": 0, "kind": Proto.FX_NO_BOMB, "time": 0.3})
+	await wait(0.2)
+	check(c.bomb_locked and game._effects_label.text != "", "дебаф виден игроку")
+	await wait(0.3)
+	check(not c.bomb_locked, "дебаф закончился")
+	server.mobs.clear()
+	world.items.clear()
+	server.items.clear()
+	p.pos = cell
+	p.active_bombs = 0
+	server.place_bomb(1)
 	p.protect = 0.0
 	check(await wait_for(func() -> bool: return world.spectating, 4), "смерть -> наблюдатель")
 	print("     ", game._notice.text.replace("\n", " / "), " | ", game._stats.text)

@@ -7,6 +7,7 @@ signal exit_pressed
 
 var solo := false ## в одиночной игре код, доступ и лимит игроков не нужны
 var _room: Dictionary
+var _showing_mobs := false ## открыта страница с мобами
 var _content := UI.column([])
 
 
@@ -17,6 +18,10 @@ func _ready() -> void:
 func update(room: Dictionary) -> void:
 	_room = room
 	UI.clear(_content)
+	if _showing_mobs:
+		_content.add_child(_mobs_panel())
+		_content.add_child(UI.button("Готово", _show_mobs.bind(false)))
+		return
 	_content.add_child(UI.row([_members_panel(), _settings_panel()]))
 	var buttons := UI.row([UI.button("Выйти", exit_pressed.emit, 200)])
 	if _is_owner():
@@ -61,6 +66,7 @@ func _settings_panel() -> Control:
 		UI.label("Настройки"),
 		_number_row("Ширина", "w", 2, 10),
 		_number_row("Высота", "h", 2, 10),
+		UI.button("Мобы", _show_mobs.bind(true), 440),
 	])
 	if not solo:
 		panel.add_child(_number_row("Максимум", "max_players", 1, 5))
@@ -68,6 +74,36 @@ func _settings_panel() -> Control:
 		var other_rule := Proto.RULE_ALL if s.rule == Proto.RULE_LAST else Proto.RULE_LAST
 		panel.add_child(_choice("Раунд: " + UI.rule_name(s.rule), "rule", other_rule))
 	return panel
+
+
+func _show_mobs(on: bool) -> void:
+	_showing_mobs = on
+	update(_room)
+
+
+func _mobs_panel() -> Control:
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 60)
+	grid.add_theme_constant_override("v_separation", UI.GAP)
+	for kind in Proto.MOB_KINDS:
+		grid.add_child(_mob_row(kind))
+	return UI.column([UI.label("Мобы: 0 - нет, 10 - очень много"), grid])
+
+
+func _mob_row(kind: int) -> Control:
+	var level: int = _room.settings.mobs[kind]
+	var title_label := UI.label(UI.mob_name(kind), 26)
+	title_label.custom_minimum_size.x = 180
+	var value_label := UI.label(str(level), 34)
+	value_label.custom_minimum_size.x = 80
+	if not _is_owner():
+		return UI.row([title_label, value_label])
+	var step := func(by: int) -> Button:
+		var levels: Array = _room.settings.mobs.duplicate()
+		levels[kind] = level + by
+		return UI.button("%+d" % by, _change.bind("mobs", levels), 76)
+	return UI.row([title_label, step.call(-1), value_label, step.call(1)])
 
 
 func _number_row(title: String, key: String, small_step: int, big_step: int) -> Control:

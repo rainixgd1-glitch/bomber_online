@@ -24,6 +24,7 @@ var settings := {
 	"h": 31,
 	"max_players": 8,
 	"rule": Proto.RULE_LAST,
+	"mobs": [2, 1, 1, 1, 1, 1, 1], ## уровни видов мобов, порядок как в Proto
 }
 var match_: GameMatch
 var _winner_name := ""
@@ -78,6 +79,12 @@ func handle(id: int, msg: Dictionary) -> void:
 		"bomb":
 			if match_ != null:
 				match_.place_bomb(id)
+		"block":
+			if match_ != null:
+				match_.place_block(id)
+		"shield":
+			if match_ != null:
+				match_.use_shield(id)
 		"view":
 			var pos: Vector2 = Proto.read(msg, "pos", Vector2.ZERO)
 			if pos.is_finite():
@@ -93,6 +100,9 @@ func _change_settings(wanted: Dictionary) -> void:
 	var rule: String = Proto.read(wanted, "rule", s.rule)
 	if rule in [Proto.RULE_LAST, Proto.RULE_ALL]:
 		s.rule = rule
+	var levels: Array = Proto.read(wanted, "mobs", s.mobs)
+	if levels.size() == Proto.MOB_KINDS and levels.all(func(v: Variant) -> bool: return v is int):
+		s.mobs = levels.map(func(v: int) -> int: return clampi(v, 0, Proto.MOB_LEVEL_MAX))
 	_broadcast_info()
 
 
@@ -122,7 +132,7 @@ func _start() -> void:
 		return
 	_back_to_lobby_in = -1.0
 	_winner_name = ""
-	match_ = GameMatch.new(settings.w, settings.h, members.keys())
+	match_ = GameMatch.new(settings.w, settings.h, members.keys(), settings.mobs)
 	match_.event.connect(_broadcast)
 	_broadcast_info()
 	_broadcast(match_.snapshot())

@@ -5,12 +5,17 @@ extends Control
 signal send(msg: Dictionary)
 signal exit_pressed
 
+const FOUND_TIME := 2.5
 const VIEW_INTERVAL := 0.2 ## как часто наблюдатель сообщает, куда смотрит
 
 var world := WorldView.new()
 var controls := GameControls.new()
 var _stats := UI.label("")
 var _notice := UI.label("", 34)
+var _effects_label := UI.label("", 28)
+var _effects: Dictionary[int, float] = {} ## мои дебафы -> осталось секунд
+var _found := ""        ## что оказалось в неизвестном предмете
+var _found_time := 0.0
 var _my := {"bombs": 1, "range": 2, "speed": 4.0, "kills": 0}
 var _mobs_left := 0
 var _view_timer := 0.0
@@ -23,6 +28,10 @@ func _ready() -> void:
 	add_child(controls)
 	add_child(_stats)
 	_stats.position = Vector2(60, 16)
+	add_child(_effects_label)
+	_effects_label.set_anchors_and_offsets_preset(PRESET_TOP_WIDE)
+	_effects_label.offset_top = 180
+	_effects_label.add_theme_color_override("font_color", Color("ffcc80"))
 	add_child(_notice)
 	_notice.set_anchors_and_offsets_preset(PRESET_TOP_WIDE)
 	_notice.offset_top = 90
@@ -33,6 +42,8 @@ func _ready() -> void:
 
 	controls.dir_changed.connect(func(dir: Vector2i) -> void: send.emit({"t": "input", "dir": dir}))
 	controls.bomb_pressed.connect(func() -> void: send.emit({"t": "bomb"}))
+	controls.block_pressed.connect(func() -> void: send.emit({"t": "block"}))
+	controls.shield_pressed.connect(func() -> void: send.emit({"t": "shield"}))
 	controls.panned.connect(world.pan)
 
 
@@ -57,6 +68,20 @@ func apply(msg: Dictionary) -> void:
 		"pickup":
 			if msg.id == world.my_id:
 				_my.merge({"bombs": msg.bombs, "range": msg.range, "speed": msg.speed}, true)
+				controls.blocks = msg.blocks
+				controls.has_shield = msg.shield
+				if msg.mystery:
+					_found = "В предмете: " + UI.item_name(msg.kind)
+					_found_time = FOUND_TIME
+		"effect":
+			if msg.id == world.my_id:
+				_effects[msg.kind] = msg.time
+		"shield":
+			if msg.id == world.my_id:
+				controls.has_shield = false
+		"block":
+			if msg.id == world.my_id:
+				controls.blocks = msg.blocks
 		"died":
 			_on_died(msg)
 		"match_end":
@@ -90,11 +115,31 @@ func _on_match_end(winner: int) -> void:
 
 func _spectate(reason: String) -> void:
 	controls.spectating = true
+	_effects.clear()
+	_found_time = 0.0
 	_notice.text = reason + "\nВы наблюдатель: двигайте камеру пальцем"
 
 
 func _process(delta: float) -> void:
+	_update_effects(delta)
 	_view_timer += delta
 	if world.spectating and _view_timer >= VIEW_INTERVAL:
 		_view_timer = 0.0
 		send.emit({"t": "view", "pos": world.camera / WorldView.TILE})
+
+
+func _update_effects(delta: float) -> void:
+	_found_time -= delta
+	var lines: Array[String] = []
+	if _found_time > 0.0:
+		lines.append(_found)
+	for fx: int in _effects.keys():
+		_effects[fx] -= delta
+		if _effects[fx] <= 0.0:
+			_effects.erase(fx)
+		else:
+			lines.append("%s: %d" % [UI.effect_name(fx), ceili(_effects[fx])])
+	_effects_label.text = "\n".join(lines)
+	var locked := _effects.has(Proto.FX_NO_BOMB)
+	if controls.bomb_locked != locked:
+		controls.bomb_locked = locked

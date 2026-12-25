@@ -38,6 +38,11 @@ func handle(id: int, msg: Dictionary) -> void:
 			"join": _join(id, Proto.read(msg, "code", ""))
 
 
+## Прошёл ли игрок проверку версии.
+func is_accepted(id: int) -> bool:
+	return _names.has(id)
+
+
 func disconnect_peer(id: int) -> void:
 	_names.erase(id)
 	if not _room_of.has(id):
@@ -50,8 +55,9 @@ func disconnect_peer(id: int) -> void:
 
 
 func _hello(id: int, msg: Dictionary) -> void:
-	if Proto.read(msg, "version", 0) != Proto.VERSION:
-		_error(id, Proto.ERR_VERSION)
+	var version: int = Proto.read(msg, "version", 0)
+	if version != Proto.VERSION:
+		_error(id, Proto.ERR_VERSION if version < Proto.VERSION else Proto.ERR_SERVER_OLD)
 		return
 	var wanted: String = Proto.read(msg, "name", "")
 	wanted = wanted.strip_escapes().strip_edges().left(Proto.NAME_LENGTH)

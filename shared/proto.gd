@@ -13,6 +13,8 @@ class_name Proto
 ##   start    {}                   начать игру (только владелец)
 ##   input    {dir: Vector2i}      направление, шлётся при изменении
 ##   bomb     {}                   поставить бомбу под собой
+##   block    {}                   поставить блок перед собой
+##   shield   {}                   включить щит
 ##   view     {pos}                куда смотрит наблюдатель
 ##
 ## Сервер -> клиент, лобби:
@@ -22,15 +24,21 @@ class_name Proto
 ##   room     {code, you, owner, playing, settings, members: [{id, name, kills}], winner}
 ##
 ## Сервер -> клиент, матч:
-##   match    {w, h, grid, protect, bombs, items}   полный снимок при входе
+##   match    {w, h, grid, protect, bombs, items, mob_kinds}   полный снимок при входе
 ##   state    {tick, players, mobs, mobs_left}      то, что рядом; массивы [id, x, y, ...]
 ##   bomb     {cell, owner, fuse}
 ##   explode  {bombs, flames, walls, burned, items, time}
-##   pickup   {id, cell, kind, bombs, range, speed}
+##   block    {cell, id, blocks}                    blocks: сколько осталось у игрока
+##   shield   {id, time}                             игрок включил щит
+##   pickup   {id, cell, kind, mystery, bombs, range, speed, blocks, shield}
+##   effect   {id, cell, kind, time}                 в неизвестном предмете был дебаф FX_*
+##   eaten    {cell}                                 пожиратель съел бомбу
+##   mob      {id, kind}                             новый моб посреди раунда
 ##   died     {kind: "player" | "mob", id, by}      by: id игрока, 0 = моб
 ##   match_end {winner}                             id или 0
 
-const VERSION := 1
+## Увеличивать при каждом изменении сообщений: с другой версией сервер не пустит.
+const VERSION := 2
 const TICK := 1.0 / 30.0
 
 # Клетки карты
@@ -42,13 +50,35 @@ const SOFT := 2
 const ITEM_BOMB := 0
 const ITEM_RANGE := 1
 const ITEM_SPEED := 2
+const ITEM_BLOCK := 3
+const ITEM_SHIELD := 4
+const ITEM_MYSTERY := 5 ## что внутри, сервер решает только в момент подбора
+
+# Дебафы из неизвестных предметов
+const FX_AUTO_BOMB := 0 ## бомбы ставятся сами
+const FX_SLOW := 1
+const FX_NO_BOMB := 2   ## бомбы не ставятся
+
+# Мобы
+const MOB_BASIC := 0  ## бродит
+const MOB_FAST := 1   ## бродит вдвое быстрее
+const MOB_HUNTER := 2 ## гонится за игроком, если тот близко и до него есть путь
+const MOB_GHOST := 3  ## очень медленный, проходит сквозь стены
+const MOB_BOMBER := 4 ## взрывается, когда его убивают
+const MOB_SLIME := 5  ## после смерти делится на двух маленьких
+const MOB_EATER := 6  ## ищет бомбы и съедает их
+const MOB_SLIME_SMALL := 7 ## появляется только из слизня
+
+const MOB_KINDS := 7      ## сколько видов можно настроить в комнате
+const MOB_LEVEL_MAX := 10 ## уровень вида от 0 (нет) до 10 (очень много)
 
 # Правила окончания раунда
 const RULE_LAST := "last" ## до последнего выжившего
 const RULE_ALL := "all"   ## до смерти всех
 
 # Ошибки
-const ERR_VERSION := "version"
+const ERR_VERSION := "version"        ## клиент старее сервера
+const ERR_SERVER_OLD := "server_old"  ## сервер старее клиента
 const ERR_NO_ROOM := "no_room"
 const ERR_ROOM_FULL := "room_full"
 const ERR_SERVER_FULL := "server_full"

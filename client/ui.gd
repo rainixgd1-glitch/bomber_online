@@ -74,6 +74,18 @@ static func rule_name(rule: String) -> String:
 	return "до последнего" if rule == Proto.RULE_LAST else "до смерти всех"
 
 
+static func mob_name(kind: int) -> String:
+	return ["Обычный", "Быстрый", "Охотник", "Призрак", "Подрывник", "Слизень", "Пожиратель"][kind]
+
+
+static func item_name(kind: int) -> String:
+	return ["+1 бомба", "+1 к взрыву", "+скорость", "+1 блок", "щит"][kind]
+
+
+static func effect_name(kind: int) -> String:
+	return ["Бомбы ставятся сами", "Замедление", "Бомбы заблокированы"][kind]
+
+
 static func _box(box: BoxContainer, children: Array) -> BoxContainer:
 	box.alignment = BoxContainer.ALIGNMENT_CENTER
 	box.add_theme_constant_override("separation", GAP)
