@@ -138,28 +138,38 @@ func _add_mob(m: GameMatch, kind: int, cell: Vector2i) -> GameMatch.Mob:
 func _test_blocks() -> void:
 	var m := _arena()
 	var p := m.players[1]
-	var wall := Vector2i(2, 1)
-	m.set_input(1, Vector2i.RIGHT)
-	m.set_input(1, Vector2i.ZERO)
+	var cell := Vector2i(1, 1)
 	m.place_block(1)
-	check(m.tile(wall) == Proto.EMPTY, "без блоков ставить нечего")
-	m.items[Vector2i(1, 1)] = Proto.ITEM_BLOCK
+	check(m.tile(cell) == Proto.EMPTY, "без блоков ставить нечего")
+	m.items[cell] = Proto.ITEM_BLOCK
 	_skip(m, 0.1)
 	check(p.blocks == 1, "блок подобран")
-	_add_mob(m, Proto.MOB_BASIC, wall)
+	_add_mob(m, Proto.MOB_BASIC, cell)
 	m.place_block(1)
-	check(m.tile(wall) == Proto.EMPTY and p.blocks == 1, "на моба блок не поставить")
+	check(m.tile(cell) == Proto.EMPTY and p.blocks == 1, "на моба блок не поставить")
 	m.mobs.clear()
-	p.pos = Vector2(1.4, 1)
+	p.pos = Vector2(1.3, 1)
 	m.place_block(1)
-	check(m.tile(wall) == Proto.SOFT and p.blocks == 0 and p.pos == Vector2(1, 1), "блок стоит, игрок не застрял")
+	check(m.tile(cell) == Proto.SOFT and p.blocks == 0, "блок встал под игроком")
+	m.place_bomb(1)
+	check(m.bombs.is_empty(), "бомбу в блок не поставить")
+	m.set_input(1, Vector2i.RIGHT)
+	_skip(m, 1)
+	check(p.pos.x > 3.0, "с блока можно сойти")
+	m.set_input(1, Vector2i.LEFT)
+	_skip(m, 3)
+	check(p.pos == Vector2(2, 1), "обратно блок не пускает")
+
+	m = _arena()
+	p = m.players[1]
+	var wall := Vector2i(2, 1)
+	m.grid[m.index(wall)] = Proto.SOFT
+	m.placed_blocks[wall] = true
 	p.pos = Vector2(5, 1)
+	p.blast = 8
 	m.place_bomb(1)
 	p.pos = Vector2(1, 1)
-	m.players[1].blast = 8
-	_skip(m, 2.4)
-	m.bombs[Vector2i(5, 1)].blast = 8
-	_skip(m, 0.3)
+	_skip(m, 2.7)
 	check(m.is_alive(1) and m.tile(wall) == Proto.EMPTY and m.items.is_empty(), "блок закрыл от взрыва и сломался без бонуса")
 
 

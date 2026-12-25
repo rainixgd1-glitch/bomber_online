@@ -13,14 +13,14 @@ class_name Proto
 ##   start    {}                   начать игру (только владелец)
 ##   input    {dir: Vector2i}      направление, шлётся при изменении
 ##   bomb     {}                   поставить бомбу под собой
-##   block    {}                   поставить блок перед собой
+##   block    {}                   поставить блок под собой
 ##   shield   {}                   включить щит
 ##   view     {pos}                куда смотрит наблюдатель
 ##
 ## Сервер -> клиент, лобби:
 ##   hello    {}
 ##   error    {code}               см. ERR_*
-##   rooms    {rooms: [{code, owner, players, max_players, w, h, rule}]}
+##   rooms    {rooms: [{code, owner, players, max_players, w, h, rule, playing}]}
 ##   room     {code, you, owner, playing, settings, members: [{id, name, kills}], winner}
 ##
 ## Сервер -> клиент, матч:
@@ -38,7 +38,7 @@ class_name Proto
 ##   match_end {winner}                             id или 0
 
 ## Увеличивать при каждом изменении сообщений: с другой версией сервер не пустит.
-const VERSION := 2
+const VERSION := 3
 const TICK := 1.0 / 30.0
 
 # Клетки карты

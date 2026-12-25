@@ -42,10 +42,10 @@ func _ready() -> void:
 func show_rooms(rooms: Array) -> void:
 	UI.clear(_list)
 	if rooms.is_empty():
-		_list.add_child(UI.label("Пока никто не ждёт игроков", 24))
+		_list.add_child(UI.label("Пока нет публичных комнат", 24))
 	for room: Dictionary in rooms:
 		var text := "%s   %d/%d   %d×%d   %s" % [room.owner, room.players, room.max_players,
-			room.w, room.h, UI.rule_name(room.rule)]
+			room.w, room.h, "смотреть игру" if room.playing else UI.rule_name(room.rule)]
 		_list.add_child(UI.button(text, _join.bind(room.code), 670))
 
 

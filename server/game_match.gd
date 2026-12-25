@@ -48,7 +48,6 @@ class Player:
 	var id: int
 	var pos: Vector2
 	var dir := Vector2i.ZERO
-	var facing := Vector2i.DOWN ## последнее направление, туда ставится блок
 	var alive := true
 	var protect := PROTECT_TIME
 	var bombs := 1
@@ -110,8 +109,6 @@ func _init(width: int, height: int, player_ids: Array, mob_levels: Array, rng_se
 func set_input(id: int, dir: Vector2i) -> void:
 	if is_alive(id) and (dir == Vector2i.ZERO or dir in Proto.DIRS):
 		players[id].dir = dir
-		if dir != Vector2i.ZERO:
-			players[id].facing = dir
 
 
 func place_bomb(id: int) -> void:
@@ -137,17 +134,14 @@ func use_shield(id: int) -> void:
 	event.emit({"t": "shield", "id": id, "time": SHIELD_TIME})
 
 
-## Ставит разрушаемый блок в соседнюю клетку, куда смотрит игрок.
+## Ставит разрушаемый блок под игроком. Как и с бомбы, с него можно сойти, но не вернуться.
 func place_block(id: int) -> void:
 	if not is_alive(id) or players[id].blocks == 0:
 		return
 	var p := players[id]
-	var own := cell_of(p.pos)
-	var c := own + p.facing
+	var c := cell_of(p.pos)
 	if not _can_put_block(c, id):
 		return
-	if (p.pos - Vector2(own)).dot(p.facing) > 0.0:
-		p.pos = own # уже шагнул к этой клетке, возвращаем, чтобы не застрял в блоке
 	p.blocks -= 1
 	grid[index(c)] = Proto.SOFT
 	placed_blocks[c] = true
@@ -158,10 +152,10 @@ func _can_put_block(c: Vector2i, owner_id: int) -> bool:
 	if tile(c) != Proto.EMPTY or bombs.has(c) or items.has(c) or flames.has(c):
 		return false
 	for p: Player in players.values():
-		if p.alive and p.id != owner_id and p.pos.distance_to(c) < 1.0:
+		if p.alive and p.id != owner_id and cell_of(p.pos) == c:
 			return false
 	for m: Mob in mobs.values():
-		if m.kind != Proto.MOB_GHOST and m.pos.distance_to(c) < 1.0:
+		if m.kind != Proto.MOB_GHOST and cell_of(m.pos) == c:
 			return false
 	return true
 
@@ -343,9 +337,9 @@ func _distance_to_players(c: Vector2i) -> float:
 
 # --- Движение ---
 
-## own - клетка, где объект уже стоит: со своей бомбы можно сойти.
+## own - клетка, где объект уже стоит: со своей бомбы или блока можно сойти.
 func _walkable(c: Vector2i, own: Vector2i) -> bool:
-	return tile(c) == Proto.EMPTY and (c == own or not bombs.has(c))
+	return c == own or (tile(c) == Proto.EMPTY and not bombs.has(c))
 
 
 ## Плавный шаг. Если игрок не дошёл до поворота, сначала доводим его до прохода.

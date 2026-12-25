@@ -173,4 +173,5 @@ func _broadcast_info() -> void:
 ## Строка для списка публичных комнат.
 func summary() -> Dictionary:
 	return {"code": code, "owner": members[owner_id].name, "players": members.size(),
-		"max_players": settings.max_players, "w": settings.w, "h": settings.h, "rule": settings.rule}
+		"max_players": settings.max_players, "w": settings.w, "h": settings.h,
+		"rule": settings.rule, "playing": match_ != null}

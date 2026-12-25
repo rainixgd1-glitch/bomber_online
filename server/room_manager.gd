@@ -65,14 +65,14 @@ func _hello(id: int, msg: Dictionary) -> void:
 	outgoing.emit(id, {"t": "hello"})
 
 
+## Сначала комнаты, которые ждут игроков, потом идущие игры: их можно смотреть.
 func _send_list(id: int) -> void:
-	var list := []
+	var waiting := []
+	var playing := []
 	for room: Room in rooms.values():
-		if room.settings.public and room.match_ == null and not room.is_full():
-			list.append(room.summary())
-			if list.size() == LIST_LIMIT:
-				break
-	outgoing.emit(id, {"t": "rooms", "rooms": list})
+		if room.settings.public and not room.is_full():
+			(waiting if room.match_ == null else playing).append(room.summary())
+	outgoing.emit(id, {"t": "rooms", "rooms": (waiting + playing).slice(0, LIST_LIMIT)})
 
 
 func _create(id: int) -> void:

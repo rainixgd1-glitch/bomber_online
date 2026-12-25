@@ -23,6 +23,7 @@ func run() -> void:
 	await wait(2.5)
 	await _test_old_client()
 	await _play()
+	await _test_spectator()
 	OS.kill(pid)
 
 
@@ -70,3 +71,44 @@ func _play() -> void:
 	check(await wait_for(func() -> bool: return not a.last.room.playing), "возврат в лобби")
 	check(not a.lost, "связь не терялась")
 	a.net.close()
+
+
+## Настоящий клиент заходит в идущую игру: из списка, потом выходит и заходит по коду.
+func _test_spectator() -> void:
+	var a := await _connect("Хозяин")
+	a.net.send({"t": "create"})
+	await wait_for(a.has.bind("room"))
+	a.net.send({"t": "settings", "settings": {"rule": Proto.RULE_ALL, "public": true,
+		"w": 201, "h": 201, "mobs": [10, 10, 10, 10, 10, 10, 10]}})
+	a.net.send({"t": "start"})
+	await wait_for(a.has.bind("state"))
+	a.net.send({"t": "bomb"})
+	await wait_for(a.has.bind("bomb"))
+
+	var main: Node = load("res://client/main.tscn").instantiate()
+	root.add_child(main)
+	await process_frame
+	Prefs.server_url = "ws://127.0.0.1:%d" % PORT
+	main._play_online(main._open_join)
+	await wait_for(func() -> bool: return main._screen is JoinScreen)
+	var room_button := func() -> Array: return main._screen._list.get_children().filter(
+		func(n: Node) -> bool: return n is Button)
+	check(await wait_for(func() -> bool: return room_button.call().size() == 1), "идущая игра есть в списке")
+	room_button.call()[0].pressed.emit()
+	await _check_watching(main, "из списка")
+	main._open_menu()
+	main._play_online(main._open_join)
+	await wait_for(func() -> bool: return main._screen is JoinScreen)
+	for digit: String in a.last.room.code:
+		main._screen._press(digit)
+	await _check_watching(main, "по коду повторно")
+	a.net.close()
+	check(await wait_for(func() -> bool: return main._screen is LobbyScreen), "после раунда наблюдатель в лобби")
+	check(main._screen._is_owner(), "и может начать следующий")
+	main._open_menu()
+
+
+func _check_watching(main: Node, how: String) -> void:
+	check(await wait_for(func() -> bool: return main._screen is GameScreen), "вход в идущую игру " + how)
+	var world: WorldView = main._screen.world
+	check(await wait_for(func() -> bool: return world.spectating and not world.mobs.is_empty()), "наблюдатель видит мобов")

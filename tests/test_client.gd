@@ -13,7 +13,7 @@ func run() -> void:
 	_check_fits("меню")
 	_main._open_join()
 	_main._screen.show_rooms([{"code": "12345", "owner": "W".repeat(16), "players": 1, "max_players": 20,
-		"w": 201, "h": 201, "rule": Proto.RULE_ALL}])
+		"w": 201, "h": 201, "rule": Proto.RULE_ALL, "playing": true}])
 	await process_frame
 	await process_frame
 	_check_fits("вход по коду")
@@ -89,14 +89,15 @@ func _test_game() -> void:
 	p.blocks = 1
 	game.controls.blocks = 1
 	p.pos = cell
-	p.facing = dir
 	server.bombs.clear()
 	server.mobs.clear()
 	server.items.clear()
 	_touch(1, game.controls._block_center(), true)
 	_touch(1, game.controls._block_center(), false)
 	await process_frame
-	check(world.grid[server.index(cell + dir)] == Proto.SOFT and game.controls.blocks == 0, "кнопка ставит блок")
+	check(world.grid[server.index(cell)] == Proto.SOFT and game.controls.blocks == 0, "кнопка ставит блок")
+	server.grid[server.index(cell)] = Proto.EMPTY
+	world.grid[server.index(cell)] = Proto.EMPTY
 	var c := game.controls
 	check(c._shield_center().distance_to(c._block_center()) > 2 * c.SMALL_RADIUS
 		and c._shield_center().distance_to(c._bomb_center()) > c.SMALL_RADIUS + c.BOMB_RADIUS

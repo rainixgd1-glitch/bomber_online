@@ -90,7 +90,7 @@ func _test_round() -> void:
 	check(not _last(3, "match").is_empty() and not _room().match_.is_alive(3), "опоздавший наблюдает")
 	_say(4, "hello", {"version": Proto.VERSION, "name": "P4"})
 	_say(4, "list")
-	check(_last(4, "rooms").rooms.is_empty(), "идущей игры нет в списке")
+	check(_last(4, "rooms").rooms[0].playing, "идущая игра помечена в списке")
 	_say(3, "view", {"pos": Vector2(NAN, 0)})
 	_skip(0.1)
 	check(_last(3, "state").has("players"), "наблюдатель получает позиции")
